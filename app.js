@@ -140,10 +140,12 @@ document.addEventListener("DOMContentLoaded", () => {
     populateCityDropdown();
     setupEventListeners();
     updateCalculator();
-    renderHistoryChart();
 
     // Attempt to fetch live data
     fetchLiveData();
+
+    // Render the optional chart independently of live-data startup
+    renderHistoryChart();
 
     // Init simulator at index 0
     setTimeout(() => updateSimulator(0), 600);
@@ -161,24 +163,33 @@ async function fetchLiveData() {
 
     try {
         // Fetch USD/INR exchange rate
-        const fxResp = await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(6000) });
-        if (!fxResp.ok) throw new Error("FX fetch failed");
-        const fxData = await fxResp.json();
-        const fetchedInr = fxData.rates?.INR;
+        let fetchedInr = null;
+        try {
+            const fxResp = await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(6000) });
+            if (fxResp.ok) {
+                const fxData = await fxResp.json();
+                fetchedInr = fxData.rates?.INR;
+            }
+        } catch (err) {
+            console.warn("USD/INR live fetch failed:", err.message);
+        }
 
         // Fetch Brent crude price via commodity proxy
         // Using free stooq API (CSV format) — no key needed
-        const crudeResp = await fetch("https://stooq.com/q/l/?s=lcox.f&f=sd2t2ohlcv&h&e=csv", { signal: AbortSignal.timeout(6000) });
         let fetchedCrude = null;
-
-        if (crudeResp.ok) {
-            const text = await crudeResp.text();
-            const lines = text.trim().split('\n');
-            if (lines.length >= 2) {
-                const cols = lines[1].split(',');
-                fetchedCrude = parseFloat(cols[6]); // Close price
-                if (isNaN(fetchedCrude)) fetchedCrude = null;
+        try {
+            const crudeResp = await fetch("https://stooq.com/q/l/?s=lcox.f&f=sd2t2ohlcv&h&e=csv", { signal: AbortSignal.timeout(6000) });
+            if (crudeResp.ok) {
+                const text = await crudeResp.text();
+                const lines = text.trim().split('\n');
+                if (lines.length >= 2) {
+                    const cols = lines[1].split(',');
+                    fetchedCrude = parseFloat(cols[6]); // Close price
+                    if (isNaN(fetchedCrude)) fetchedCrude = null;
+                }
             }
+        } catch (err) {
+            console.warn("Brent crude live fetch failed:", err.message);
         }
 
         // Apply live data if valid
@@ -198,8 +209,13 @@ async function fetchLiveData() {
             if (crudeVal)    { crudeVal.innerText = crudeUsd.toFixed(1); }
         }
 
-        updateLiveStatus("live", "✅ Live Data Loaded");
-        liveDataLoaded = true;
+        if ((fetchedInr && !isNaN(fetchedInr) && fetchedInr > 75) ||
+            (fetchedCrude && fetchedCrude > 20 && fetchedCrude < 200)) {
+            updateLiveStatus("live", "✅ Live Data Loaded");
+            liveDataLoaded = true;
+        } else {
+            updateLiveStatus("fallback", "📈 Verified Data — May 20 2026");
+        }
 
     } catch (err) {
         console.warn("Live data fetch failed, using verified defaults (May 20, 2026):", err.message);
@@ -442,6 +458,17 @@ function updateShareButtons(monthly, annual) {
 //  CHART.JS HISTORY CHART
 // ════════════════════════════════════════════════════════════════════
 function renderHistoryChart() {
+    if (typeof Chart === "undefined") {
+        const chartContainer = document.getElementById("analyticsChart")?.parentElement;
+        if (chartContainer) {
+            const notice = document.createElement("p");
+            notice.style.cssText = "color:var(--text-secondary-dark);text-align:center;padding:20px;";
+            notice.textContent = "Historical chart unavailable while the Chart.js library is offline.";
+            chartContainer.appendChild(notice);
+        }
+        return;
+    }
+
     const ctx = document.getElementById("analyticsChart").getContext("2d");
     const labels     = fuelData.map(d => d.date);
     const actualData = fuelData.map(d => d[currentProduct]);
